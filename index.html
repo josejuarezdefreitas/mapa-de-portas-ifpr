@@ -7,12 +7,12 @@
     <link rel="stylesheet" href="style.css">
 </head>
 <body>
-    <div id="toast-container"></div>
+    <div id="toast-container" role="status" aria-live="polite"></div>
 
     <header class="header">
-        <h1>🗺️ IFPR - União da Vitória - Mapa de Portas de Switch</h1>
+        <div class="brand"><span class="brand-mark" aria-hidden="true">IF</span><div><span class="eyebrow">IFPR · União da Vitória</span><h1>Mapa de portas</h1></div></div>
         <div class="actions">
-            <input type="search" id="search-bar" placeholder="Buscar por IP, MAC, dispositivo...">
+            <button type="button" id="export-map-btn">Exportar cadastros</button>
             <button id="templates-btn">Gerenciar Modelos</button>
             <button id="logs-btn">Ver Histórico</button>
             <button id="add-switch-btn">Adicionar Novo Switch</button>
@@ -21,14 +21,29 @@
     </header>
 
     <main class="main-container">
+      <section class="overview" aria-label="Resumo dos cadastros">
+        <div class="overview-heading"><div><span class="eyebrow">Infraestrutura de rede</span><h2>De cada porta ao dispositivo.</h2><p>Identificação, IP e VLAN no mesmo lugar. O cadastro não substitui a verificação do link físico.</p></div><span id="connection-state" role="status">Carregando cadastros…</span></div>
+        <div id="network-summary" class="network-summary" aria-label="Totais do cadastro"></div>
+      </section>
+      <section class="map-toolbar" aria-label="Pesquisar e identificar portas">
+        <div class="search-control"><label for="search-bar">Encontrar equipamento ou porta</label><input type="search" id="search-bar" placeholder="IP, MAC, nome, modelo, local ou VLAN…"></div>
+        <div class="filter-control"><label for="port-filter">Mostrar</label><select id="port-filter"><option value="all">Todas as portas</option><option value="registered">Com cadastro</option><option value="unknown">Sem cadastro</option><option value="warnings">Cadastros a conferir</option><option value="damaged">Danificadas</option><option value="switch">Switches / enlaces</option><option value="servidor">Servidores</option><option value="access-point">Wi-Fi</option><option value="impressora">Impressoras</option><option value="telefone-ip">Telefonia</option></select></div>
+        <button type="button" id="identify-btn">Carregar levantamento</button><input type="file" id="inventory-file" accept="application/json,.json" hidden>
+        <button type="button" id="clear-inventory-btn" hidden>Remover levantamento local</button>
+        <p id="inventory-state" class="inventory-state"></p>
+      </section>
+      <div class="map-legend"><span><i class="legend-dot registered"></i>Cadastrada</span><span><i class="legend-dot unknown"></i>Sem cadastro</span><span><i class="legend-dot warning"></i>Conferir dados</span><span><i class="legend-dot damaged"></i>Danificada</span><span id="filter-result" role="status"></span></div>
+      <p id="empty-result" class="empty-result" hidden>Nenhuma porta corresponde à busca. Ajuste o texto ou o filtro.</p>
+      <details id="inventory-catalog" class="inventory-catalog" hidden><summary>Equipamentos identificados no levantamento</summary><p>Os endereços abaixo ajudam a reconhecer dispositivos. Quando não há porta cadastrada, o enlace físico continua pendente.</p><div id="inventory-catalog-table" class="table-scroll"></div></details>
         <div class="switch-rack">
             </div>
     </main>
 
     <div id="port-modal" class="modal-overlay">
         <div class="modal-content">
-            <button class="modal-close-btn">&times;</button>
+            <button type="button" class="modal-close-btn" aria-label="Fechar janela">&times;</button>
             <h2 id="port-modal-title">Editar Porta X</h2>
+            <div id="port-identification" class="identification-panel" aria-live="polite"></div>
             <form id="port-form">
     <div class="form-group">
         <label for="device-name">Nome do Dispositivo:</label>
@@ -41,7 +56,7 @@
 <div class="form-group">
     <label for="device-type">Tipo de Dispositivo:</label>
     <select id="device-type" name="deviceType">
-        <option value="vazio">-- Vazio --</option>
+        <option value="vazio">-- Tipo não informado --</option>
         <option value="computador">Computador</option>
         <option value="impressora">Impressora</option>
         <option value="servidor">Servidor</option>
@@ -69,7 +84,7 @@
                 </div>
                 <div class="form-group">
                     <label for="ip-address">Endereço IP:</label>
-                    <input type="text" id="ip-address" name="ipAddress" placeholder="192.168.1.100">
+                    <input type="text" id="ip-address" name="ipAddress" placeholder="192.168.1.100" list="inventory-ips"><datalist id="inventory-ips"></datalist>
                 </div>
                 <div class="form-group">
                     <label for="notes">Notas Adicionais:</label>
@@ -86,7 +101,7 @@
     
     <div id="add-switch-modal" class="modal-overlay">
         <div class="modal-content">
-            <button class="modal-close-btn">&times;</button>
+            <button type="button" class="modal-close-btn" aria-label="Fechar janela">&times;</button>
             <h2>Adicionar Novo Switch</h2>
             <form id="add-switch-form">
                 <div class="form-group">
@@ -106,7 +121,7 @@
 
     <div id="edit-switch-modal" class="modal-overlay">
         <div class="modal-content">
-            <button class="modal-close-btn">&times;</button>
+            <button type="button" class="modal-close-btn" aria-label="Fechar janela">&times;</button>
             <h2>Editar Dados do Switch</h2>
             <form id="edit-switch-form">
                 <div class="form-group">
@@ -142,7 +157,7 @@
     
     <div id="delete-confirm-modal" class="modal-overlay">
         <div class="modal-content">
-            <button class="modal-close-btn">&times;</button>
+            <button type="button" class="modal-close-btn" aria-label="Fechar janela">&times;</button>
             <h2>Confirmar Exclusão</h2>
             <p>
                 Esta ação é irreversível. Para confirmar que deseja apagar o switch 
@@ -163,7 +178,7 @@
 
     <div id="logs-modal" class="modal-overlay">
         <div class="modal-content" style="max-width: 800px;">
-            <button class="modal-close-btn">&times;</button>
+            <button type="button" class="modal-close-btn" aria-label="Fechar janela">&times;</button>
             <h2>Histórico de Alterações</h2>
             <div class="log-filters">
                 <div class="form-group">
@@ -183,7 +198,7 @@
 
     <div id="templates-modal" class="modal-overlay">
         <div class="modal-content" style="max-width: 900px; display: flex; gap: 2rem;">
-            <button class="modal-close-btn">&times;</button>
+            <button type="button" class="modal-close-btn" aria-label="Fechar janela">&times;</button>
             <div class="templates-list-container">
                 <h2>Modelos Existentes</h2>
                 <div id="templates-list">
@@ -251,3 +266,4 @@
     <script src="main.js" type="module"></script>
 </body>
 </html>
+

@@ -1,19 +1,21 @@
+import { createSwitchElement as buildSwitchElement, buildInventory, duplicateIndex, identifyPort, portDisplay, summarize, searchMatches, filterPort, escapeHTML, normalizeIP, normalizeMAC } from './port-map.js';
 // main.js
 
 // Importações do Firebase
 import { onAuthStateChanged, signOut } from "https://www.gstatic.com/firebasejs/9.15.0/firebase-auth.js";
 import { auth, database } from './firebase-config.js';
-import { ref, onValue, set, update, remove, push, serverTimestamp, query, orderByChild, limitToLast, get } from "https://www.gstatic.com/firebasejs/9.15.0/firebase-database.js";
+import { ref, onValue, set, update, remove, push, serverTimestamp, query, orderByChild, limitToLast, get, startAt, endAt } from "https://www.gstatic.com/firebasejs/9.15.0/firebase-database.js";
 
 // Referências principais do Firebase
 const dbRef = ref(database, 'switches');
 const templatesRef = ref(database, 'switchTemplates');
 
 // Verifica se o utilizador está autenticado
+let started = false;
 onAuthStateChanged(auth, user => {
     if (user) {
         console.log("Utilizador autenticado:", user.email);
-        startApp();
+        if (!started) { started = true; startApp(); }
     } else {
         if (!window.location.pathname.endsWith('login.html')) {
             window.location.href = 'login.html';
@@ -56,51 +58,15 @@ function startApp() {
     const cancelEditTemplateBtn = document.getElementById('cancel-edit-template-btn');
 	
 	// --- Adicione este bloco para a funcionalidade de pesquisa ---
-    searchBar.addEventListener('input', (e) => {
-        const searchTerm = e.target.value.toLowerCase().trim();
-
-        document.querySelectorAll('.switch-device').forEach(switchElement => {
-            const switchId = switchElement.dataset.switchId;
-            const switchData = appData[switchId];
-            let isVisible = false;
-
-            // Se o termo de busca estiver vazio, mostra todos os switches
-            if (searchTerm === '') {
-                isVisible = true;
-            } else {
-                // Verifica se o nome ou localização do switch corresponde
-                if (switchData.name.toLowerCase().includes(searchTerm) || 
-                    (switchData.location && switchData.location.toLowerCase().includes(searchTerm))) {
-                    isVisible = true;
-                }
-
-                // Se ainda não encontrou, procura dentro das portas
-                if (!isVisible && switchData.ports) {
-                    for (const portId in switchData.ports) {
-                        const port = switchData.ports[portId];
-                        const searchablePortData = [
-                            port.deviceName,
-                            port.ipAddress,
-                            port.macAddress,
-                            port.deviceModel,
-                            port.notes
-                        ].join(' ').toLowerCase();
-
-                        if (searchablePortData.includes(searchTerm)) {
-                            isVisible = true;
-                            break; // Encontrou uma porta correspondente, pode parar de procurar neste switch
-                        }
-                    }
-                }
-            }
-
-            // Mostra ou esconde o switch inteiro
-            switchElement.style.display = isVisible ? 'block' : 'none';
-        });
-    });
+    searchBar.addEventListener('input', applyFilters);
+    document.getElementById('port-filter').addEventListener('change', applyFilters);
     // --- 2. VARIÁVEIS DE ESTADO DA APLICAÇÃO ---
     let appData = {};
     let templateData = {};
+    let inventory = { entries: [], links: [], date: '' };
+    const inventoryStorageKey = 'ifpr-port-inventory-v1-' + auth.currentUser.uid;
+    try { const saved = localStorage.getItem(inventoryStorageKey); if (saved) inventory = buildInventory(JSON.parse(saved)); } catch { /* Optional local inventory must not prevent login. */ }
+    let duplicates = duplicateIndex({});
     let currentEditing = { switchId: null, portId: null, type: null };
     let switchToDeleteId = null;
 	
@@ -113,8 +79,117 @@ function startApp() {
     };
 
     // --- 3. FUNÇÕES AUXILIARES E DE RENDERIZAÇÃO ---
-    function openModal(modalElement) { if (modalElement) modalElement.style.display = 'flex'; }
-    function closeModal(modalElement) { if (modalElement) modalElement.style.display = 'none'; }
+    let lastModalTrigger = null;
+    function openModal(modalElement) {
+        if (!modalElement) return;
+        lastModalTrigger = document.activeElement;
+        modalElement.style.display = 'flex';
+        const content = modalElement.querySelector('.modal-content');
+        content.setAttribute('role', 'dialog'); content.setAttribute('aria-modal','true');
+        const title=content.querySelector('h2'); if(title) content.setAttribute('aria-label',title.textContent);
+        content.querySelector('input:not([type=hidden]),select,textarea,button')?.focus();
+        portTooltip.style.display='none';
+    }
+    function closeModal(modalElement) { if (modalElement) { modalElement.style.display = 'none'; if(lastModalTrigger?.isConnected) lastModalTrigger.focus(); } }
+    document.addEventListener('keydown', event => {
+        const modal=[...document.querySelectorAll('.modal-overlay')].find(m=>m.style.display==='flex');
+        if(!modal) return;
+        if(event.key==='Escape') closeModal(modal);
+        if(event.key==='Tab') {
+            const items=[...modal.querySelectorAll('button,input:not([type=hidden]),select,textarea,a[href]')].filter(x=>!x.disabled && x.getClientRects().length);
+            if(!items.length) return;
+            const first=items[0],last=items[items.length-1];
+            if(event.shiftKey && document.activeElement===first){event.preventDefault();last.focus();}
+            else if(!event.shiftKey && document.activeElement===last){event.preventDefault();first.focus();}
+        }
+    });
+
+    function downloadJSON(filename, data) {
+        const url=URL.createObjectURL(new Blob([JSON.stringify(data,null,2)],{type:'application/json'}));
+        const a=document.createElement('a');a.href=url;a.download=filename;a.click();setTimeout(()=>URL.revokeObjectURL(url),1000);
+    }
+    document.getElementById('export-map-btn').addEventListener('click',()=>downloadJSON('backup-mapa-portas-'+new Date().toISOString().slice(0,10)+'.json',{exportedAt:new Date().toISOString(),switches:appData,templates:templateData}));
+    document.getElementById('identify-btn').addEventListener('click',()=>document.getElementById('inventory-file').click());
+    document.getElementById('clear-inventory-btn').addEventListener('click',()=>{
+        inventory={entries:[],links:[],date:''};try{localStorage.removeItem(inventoryStorageKey);}catch{}
+        renderAllSwitches();showToast('Levantamento removido deste navegador. Os cadastros foram preservados.');
+    });
+    document.getElementById('inventory-file').addEventListener('change',async event=>{
+        const file=event.target.files?.[0];if(!file)return;
+        try{
+            if(file.size>5*1024*1024)throw new Error('O arquivo deve ter no máximo 5 MB.');
+            const raw=JSON.parse((await file.text()).replace(/^\uFEFF/,''));
+            const parsed=buildInventory(raw);inventory=parsed;
+            let persisted=true;try{localStorage.setItem(inventoryStorageKey,JSON.stringify(raw));}catch{persisted=false;}
+            renderAllSwitches();showToast(parsed.entries.length+' registros carregados'+(persisted?' neste navegador.':' apenas nesta sessão; o navegador não permitiu salvar localmente.'));
+        }catch(error){showToast(error.message || 'Não foi possível abrir o inventário.','error');}
+        event.target.value='';
+    });
+
+    function applyFilters() {
+        const term=searchBar.value.trim(),filter=document.getElementById('port-filter').value;
+        let visible=0,matches=0;
+        document.querySelectorAll('.switch-device').forEach(element=>{
+            const sw=appData[element.dataset.switchId];if(!sw)return;
+            const switchMatch=searchMatches([sw.name,sw.location,sw.ip,sw.mac,sw.model,sw.modelNumber,sw.assetId].join(' '),term);
+            let count=0;
+            element.querySelectorAll('.port').forEach(button=>{
+                const id=button.dataset.portId,p=sw.ports?.[id] || {},d=portDisplay(p,sw,id,inventory,duplicates);
+                const text=[id,p.deviceName,p.deviceType,p.deviceModel,p.ipAddress,p.macAddress,p.notes,'VLAN '+(p.vlanId || ''),d.name,d.identity?.model].join(' ');
+                const matched=(switchMatch || searchMatches(text,term)) && filterPort(d,filter);
+                button.classList.toggle('is-dimmed',!matched);
+                button.classList.toggle('highlight',Boolean(term && matched));
+                const row=element.querySelector('tbody tr[data-port-id="'+id+'"]');if(row)row.hidden=!matched;
+                if(matched){count++;matches++;}
+            });
+            element.hidden=!count;if(count)visible++;
+        });
+        document.getElementById('filter-result').textContent=visible+' switches · '+matches+' portas no filtro';
+        document.getElementById('empty-result').hidden=visible>0;
+    }
+    function renderInventoryState() {
+        const loaded=inventory.entries.length>0;
+        document.getElementById('inventory-state').textContent=loaded?inventory.entries.length+' registros de identificação · levantamento de '+(inventory.date || 'data não informada'):'Carregue o levantamento para cruzar IPs e MACs com os cadastros.';
+        document.getElementById('clear-inventory-btn').hidden=!loaded;
+        const byIP=new Map();
+        for(const row of inventory.entries)if(row.ip && !byIP.has(row.ip))byIP.set(row.ip,row);
+        const rows=[...byIP.values()].sort((a,b)=>a.ip.localeCompare(b.ip,undefined,{numeric:true}));
+        document.getElementById('inventory-ips').innerHTML=rows.map(r=>'<option value="'+escapeHTML(r.ip)+'">'+escapeHTML(r.name)+'</option>').join('');
+        document.getElementById('inventory-catalog').hidden=!loaded;
+        document.getElementById('inventory-catalog-table').innerHTML='<table><thead><tr><th>IP observado</th><th>Identificação / modelo</th><th>MAC</th><th>Portas do cadastro</th></tr></thead><tbody>'+rows.map(r=>{
+            const ports=[];
+            for(const sw of Object.values(appData))for(const [id,port] of Object.entries(sw.ports || {})){
+                if(normalizeIP(port.ipAddress)===r.ip || (r.mac && normalizeMAC(port.macAddress)===r.mac))ports.push((sw.name || 'Switch')+' · porta '+id);
+            }
+            return '<tr><td>'+escapeHTML(r.ip)+'</td><td><strong>'+escapeHTML(r.name || 'Identificação pendente')+'</strong><span>'+escapeHTML(r.model || '')+'</span></td><td>'+escapeHTML(r.mac?r.mac.match(/.{2}/g).join(':'):'Não informado')+'</td><td>'+escapeHTML(ports.length?ports.join('; '):'Porta física pendente')+'</td></tr>';
+        }).join('')+'</tbody></table>';
+    }
+    for(const input of [document.getElementById('ip-address'),document.getElementById('mac-address')])input.addEventListener('input',()=>{
+        if(currentEditing.type!=='port')return;
+        currentEditing.pendingIdentification=null;
+        showIdentification(appData[currentEditing.switchId] || {},currentEditing.portId,Object.fromEntries(new FormData(portForm).entries()));
+    });
+    function showIdentification(sw, number, port) {
+        const result=portDisplay(port,sw,number,inventory,duplicates),panel=document.getElementById('port-identification');
+        panel.replaceChildren();
+        const add=text=>{const p=document.createElement('p');p.textContent=text;panel.append(p);};
+        if(result.repeatedIP)add('Conferir: este IP está cadastrado em mais de uma porta. Isso não comprova conflito na rede.');
+        if(result.repeatedMAC)add('Conferir: este MAC aparece em mais de uma porta do cadastro.');
+        if(result.conflict)add(result.reason+' Nenhum campo será substituído automaticamente.');
+        if(result.identity){add('Levantamento: '+result.identity.name);add(result.identity.evidence);add('Fonte: '+result.identity.source);}
+        if(result.link)add('Ligação cadastrada: '+result.link.note);
+        if(!result.identity && !result.link)add('Identidade não cruzada. A descoberta por IP não identifica sozinha a porta física do switch.');
+        if(Object.keys(result.suggestions).length && !result.conflict){
+            const button=document.createElement('button');button.type='button';button.textContent='Preencher campos vazios com a identificação';
+            button.addEventListener('click',()=>{
+                for(const [key,value] of Object.entries(result.suggestions)){
+                    const input=portForm.elements[key];if(input && (!input.value || input.value==='vazio'))input.value=value;
+                }
+                currentEditing.pendingIdentification={source:result.identity.source,observedAt:inventory.date,method:'IP/MAC ou ligação cadastrada; revisado no formulário'};
+                button.disabled=true;button.textContent='Campos preenchidos — revise antes de salvar';
+            });panel.append(button);
+        }
+    }
 
     function showToast(message, type = 'success') {
         const container = document.getElementById('toast-container');
@@ -137,66 +212,23 @@ function startApp() {
     function renderAllSwitches() {
         if (!switchRack) return;
         switchRack.innerHTML = '';
+        duplicates = duplicateIndex(appData);
         const sortedIds = Object.keys(appData).sort((a, b) => (appData[a]?.name || '').localeCompare(appData[b]?.name || ''));
         sortedIds.forEach(id => {
             const switchObj = appData[id];
             if (switchObj) {
-                const switchElement = createSwitchElement(switchObj);
+                const switchElement = createSwitchElement({ ...switchObj, id });
                 switchRack.appendChild(switchElement);
             }
         });
         attachEventListeners();
+        const stats=summarize(appData,inventory);
+        document.getElementById('network-summary').innerHTML = [['Switches',stats.switches],['Portas',stats.ports],['Cadastradas',stats.registered],['Sem cadastro',stats.unknown],['A conferir',stats.warnings]].map(([label,value])=>'<div class="summary-item"><strong>'+value+'</strong><span>'+label+'</span></div>').join('');
+        renderInventoryState();
+        applyFilters();
     }
 
-    function createSwitchElement(switchObj) {
-        const switchDevice = document.createElement('div');
-        switchDevice.className = 'switch-device';
-        switchDevice.dataset.switchId = switchObj.id;
-        const portsContainer = document.createElement('div');
-        portsContainer.className = 'switch-ports';
-        let portCounter = 1;
-        (switchObj.layout || []).forEach(block => {
-            const portBlock = document.createElement('div');
-            portBlock.className = 'port-block';
-            portBlock.style.gridTemplateColumns = `repeat(${Math.ceil(block.count / 2)}, 1fr)`;
-            const oddPortsHTML = [], evenPortsHTML = [];
-            for (let i = 0; i < block.count; i++) {
-                const portId = portCounter++;
-                const portData = switchObj.ports?.[portId] || {};
-                const classList = ['port', `port-${block.type}`];
-                if (portData.status === 'damaged') {
-                    classList.push('status-damaged');
-                } else if (portData.deviceType && portData.deviceType !== 'vazio') {
-                    classList.push('status-active', `port-type-${portData.deviceType}`);
-                }
-                const portHTML = `<div class="${classList.join(' ')}" data-port-id="${portId}">${portId}</div>`;
-                (portId % 2 !== 0) ? oddPortsHTML.push(portHTML) : evenPortsHTML.push(portHTML);
-            }
-            portBlock.innerHTML = oddPortsHTML.join('') + evenPortsHTML.join('');
-            portsContainer.appendChild(portBlock);
-        });
-        const urlLink = switchObj.url ? `<a href="${switchObj.url}" target="_blank" title="Acessar interface de gerenciamento">GERENCIAR</a>` : 'N/A';
-        const productUrlLink = switchObj.productUrl ? `<a href="${switchObj.productUrl}" target="_blank" title="Ver página do produto">VER PRODUTO</a>` : '';
-        const modelNumberHTML = switchObj.modelNumber ? `<span>MODELO Nº: ${switchObj.modelNumber} ${productUrlLink}</span>` : '';
-        const metadataHTML = `
-            <div class="switch-metadata">
-                <span>DESCRIÇÃO: ${switchObj.model || 'N/A'}</span>
-                ${modelNumberHTML}
-                <hr>
-                <span>IP: ${switchObj.ip || 'N/A'}</span>
-                <span>MAC: ${switchObj.mac || 'N/A'}</span>
-                <span>PATRIMONIO: ${switchObj.assetId || 'N/A'}</span>
-                <span>GERENCIAMENTO: ${urlLink}</span>
-            </div>`;
-        switchDevice.innerHTML = `
-            <div class="switch-header">
-                <div class="switch-info"><h3 class="switch-name">${switchObj.name}</h3><div class="switch-model">${switchObj.location || 'Sem localização'}</div></div>
-                ${metadataHTML}
-                <div class="switch-actions"><button class="edit-switch-btn" title="Editar dados do switch">⚙️</button><button class="delete-switch-btn" title="Apagar switch">🗑️</button></div>
-            </div>`;
-        switchDevice.appendChild(portsContainer);
-        return switchDevice;
-    }
+    function createSwitchElement(switchObj) { return buildSwitchElement(switchObj,inventory,duplicates); }
 
     function populateSwitchTemplateOptions() {
         if (!switchTemplateSelect) return;
@@ -216,7 +248,7 @@ function startApp() {
             const item = document.createElement('div');
             item.className = 'template-item';
             item.innerHTML = `
-                <span>${template.name}</span>
+                <span>${escapeHTML(template.name)}</span>
                 <div class="template-item-actions">
                     <button class="edit-template-btn" data-id="${id}" title="Editar">✏️</button>
                     <button class="delete-template-btn" data-id="${id}" title="Apagar">🗑️</button>
@@ -249,16 +281,17 @@ function startApp() {
     function listenForData() {
         onValue(dbRef, (snapshot) => {
             appData = snapshot.val() || {};
+            document.getElementById('connection-state').textContent='Cadastros sincronizados';
             renderAllSwitches();
-        });
+        },error=>{document.getElementById('connection-state').textContent='Não foi possível carregar os cadastros';showToast('Falha de acesso ao Firebase. Verifique sua sessão.','error');});
     }
 
     // --- 5. LISTENERS DE EVENTOS DE INTERAÇÃO DO UTILIZADOR ---
     function attachEventListeners() {
-        document.querySelectorAll('.port').forEach(port => {
+        document.querySelectorAll('.port, .table-port-btn').forEach(port => {
             port.addEventListener('click', (e) => {
-                const switchId = e.target.closest('.switch-device').dataset.switchId;
-                const portId = e.target.dataset.portId;
+                const switchId = e.currentTarget.closest('.switch-device').dataset.switchId;
+                const portId = e.currentTarget.dataset.portId;
                 currentEditing = { type: 'port', switchId, portId };
                 const portData = appData[switchId]?.ports?.[portId] || {};
                 document.getElementById('port-modal-title').textContent = `Editando: ${appData[switchId]?.name} - Porta ${portId}`;
@@ -266,20 +299,21 @@ function startApp() {
                 Object.keys(portData).forEach(key => {
                     if (portForm.elements[key]) portForm.elements[key].value = portData[key];
                 });
+                showIdentification(appData[switchId],portId,portData);
                 openModal(portModal);
             });
             port.addEventListener('mouseover', (e) => {
-                const switchId = e.target.closest('.switch-device').dataset.switchId;
-                const portId = e.target.dataset.portId;
+                const switchId = e.currentTarget.closest('.switch-device').dataset.switchId;
+                const portId = e.currentTarget.dataset.portId;
                 const portData = appData[switchId]?.ports?.[portId];
                 if (portData && portData.status !== 'damaged' && portData.deviceType !== 'vazio') {
-                    portTooltip.innerHTML = `<strong>Dispositivo:</strong> ${portData.deviceName || 'N/A'}<br><strong>Tipo:</strong> ${portData.deviceType || 'N/A'}<br><strong>IP:</strong> ${portData.ipAddress || 'N/A'}<br><strong>MAC:</strong> ${portData.macAddress || 'N/A'}<br><strong>VLAN:</strong> ${portData.vlanId || 'N/A'}`;
+                    portTooltip.textContent = [portData.deviceName || 'Dispositivo sem nome','Tipo: '+(portData.deviceType || 'Não informado'),'IP: '+(portData.ipAddress || 'Não informado'),'MAC: '+(portData.macAddress || 'Não informado'),'VLAN: '+(portData.vlanId || 'Não informada')].join('\n');
                     portTooltip.style.display = 'block';
                 }
             });
             port.addEventListener('mousemove', (e) => {
-                portTooltip.style.left = `${e.clientX + 15}px`;
-                portTooltip.style.top = `${e.clientY + 15}px`;
+                portTooltip.style.left = Math.max(8,Math.min(e.clientX+15,window.innerWidth-portTooltip.offsetWidth-8))+'px';
+                portTooltip.style.top = Math.max(8,Math.min(e.clientY+15,window.innerHeight-portTooltip.offsetHeight-8))+'px';
             });
             port.addEventListener('mouseout', () => {
                 portTooltip.style.display = 'none';
@@ -288,7 +322,7 @@ function startApp() {
 
         document.querySelectorAll('.edit-switch-btn').forEach(btn => {
             btn.addEventListener('click', (e) => {
-                const switchId = e.target.closest('.switch-device').dataset.switchId;
+                const switchId = e.currentTarget.closest('.switch-device').dataset.switchId;
                 currentEditing = { type: 'switch', switchId };
                 const switchObj = appData[switchId];
                 if (!switchObj) return;
@@ -301,7 +335,7 @@ function startApp() {
 
         document.querySelectorAll('.delete-switch-btn').forEach(btn => {
             btn.addEventListener('click', (e) => {
-                const switchId = e.target.closest('.switch-device').dataset.switchId;
+                const switchId = e.currentTarget.closest('.switch-device').dataset.switchId;
                 switchToDeleteId = switchId; 
                 deleteSwitchNameSpan.textContent = appData[switchId]?.name;
                 deleteConfirmInput.value = '';
@@ -340,8 +374,8 @@ logsBtn.addEventListener('click', () => {
 
                 logsContainer.innerHTML = sortedLogs.map(log => `
                     <div class="log-entry">
-                        <div><span class="user">${log.userEmail}</span> alterou a porta <strong>${log.portId}</strong> do switch <strong>${log.switchName}</strong></div>
-                        <div class="details">${log.details}</div>
+                        <div><span class="user">${escapeHTML(log.userEmail)}</span> alterou a porta <strong>${escapeHTML(log.portId)}</strong> do switch <strong>${escapeHTML(log.switchName)}</strong></div>
+                        <div class="details">${escapeHTML(log.details)}</div>
                         <div class="time">${new Date(log.timestamp).toLocaleString('pt-BR')}</div>
                     </div>`).join('');
             } else {
@@ -354,7 +388,7 @@ logsBtn.addEventListener('click', () => {
     };
 
     // Listener para o botão de filtrar
-    logFilterBtn.addEventListener('click', () => {
+    logFilterBtn.onclick = () => {
         const startDate = logStartDateInput.value;
         const endDate = logEndDateInput.value;
 
@@ -368,8 +402,9 @@ logsBtn.addEventListener('click', () => {
         const startTimestamp = new Date(startDate + 'T00:00:00').getTime();
         const endTimestamp = new Date(endDate + 'T23:59:59').getTime();
 
+        if(startTimestamp>endTimestamp){showToast('A data inicial deve vir antes da final.','error');return;}
         fetchAndRenderLogs(startTimestamp, endTimestamp);
-    });
+    };
 
     // Ao abrir o modal, busca os logs mais recentes por padrão
     fetchAndRenderLogs();
@@ -415,16 +450,18 @@ logsBtn.addEventListener('click', () => {
         const { switchId, portId } = currentEditing;
         if (!switchId || !portId) return;
         const oldData = appData[switchId]?.ports?.[portId] || {};
-        const newData = Object.fromEntries(new FormData(portForm).entries());
+        const newData = { ...oldData, ...Object.fromEntries(new FormData(portForm).entries()) };
+        if(currentEditing.pendingIdentification) newData.identification=currentEditing.pendingIdentification;
         newData.status = 'active';
         let details = 'Dados da porta atualizados. ';
         Object.keys(newData).forEach(key => { if (newData[key] !== oldData[key]) details += `[${key}: "${oldData[key] || ''}" -> "${newData[key]}"] `; });
         const portRef = ref(database, `switches/${switchId}/ports/${portId}`);
+        const saveButton=document.getElementById('save-data-btn');saveButton.disabled=true;
         set(portRef, newData).then(() => {
             showToast(`Porta ${portId} salva com sucesso!`);
             createLogEntry('update', switchId, portId, details.trim());
-        });
-        closeModal(portModal);
+            closeModal(portModal);
+        }).catch(error=>{ console.error('Falha ao salvar a porta:',error);showToast('Não foi possível salvar. Seus dados continuam no formulário.','error'); }).finally(()=>{saveButton.disabled=false;});
     });
 
     deleteConfirmForm.addEventListener('submit', e => {
