@@ -1,5 +1,5 @@
 import { createSwitchElement as buildSwitchElement, buildInventory, duplicateIndex, identifyPort, portDisplay, summarize, searchMatches, filterPort, escapeHTML, normalizeIP, normalizeMAC } from './port-map.js';
-import {attachLiveMap,paintLiveMap,liveSearchText} from './live-client.js';
+import {attachLiveMap,paintLiveMap,liveSearchText} from './live-client.js?v=20261127-2';
 // main.js
 
 // Importações do Firebase

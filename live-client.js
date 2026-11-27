@@ -102,5 +102,8 @@ export function attachLiveMap(getData,onPaint=()=>{}){
     if(peer)peer.postMessage({type:'ifpr:heartbeat',session},COLLECTOR_ORIGIN);
     paint();
   },5000);
+  const resume=()=>{if(peer&&!peer.closed)peer.postMessage({type:'ifpr:heartbeat',session},COLLECTOR_ORIGIN);};
+  window.addEventListener('focus',resume);
+  document.addEventListener('visibilitychange',()=>{if(!document.hidden)resume();});
   window.addEventListener('pagehide',disconnect);
 }
