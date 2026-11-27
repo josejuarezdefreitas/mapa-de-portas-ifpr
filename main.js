@@ -1,4 +1,5 @@
 import { createSwitchElement as buildSwitchElement, buildInventory, duplicateIndex, identifyPort, portDisplay, summarize, searchMatches, filterPort, escapeHTML, normalizeIP, normalizeMAC } from './port-map.js';
+import {attachLiveMap,paintLiveMap,liveSearchText} from './live-client.js';
 // main.js
 
 // Importações do Firebase
@@ -69,6 +70,7 @@ function startApp() {
     let duplicates = duplicateIndex({});
     let currentEditing = { switchId: null, portId: null, type: null };
     let switchToDeleteId = null;
+    attachLiveMap(()=>appData,applyFilters);
 	
     // Objeto local para a migração inicial dos modelos
     const initialSwitchTemplates = {
@@ -135,7 +137,7 @@ function startApp() {
             let count=0;
             element.querySelectorAll('.port').forEach(button=>{
                 const id=button.dataset.portId,p=sw.ports?.[id] || {},d=portDisplay(p,sw,id,inventory,duplicates);
-                const text=[id,p.deviceName,p.deviceType,p.deviceModel,p.ipAddress,p.macAddress,p.notes,'VLAN '+(p.vlanId || ''),d.name,d.identity?.model].join(' ');
+                const text=[id,p.deviceName,p.deviceType,p.deviceModel,p.ipAddress,p.macAddress,p.notes,'VLAN '+(p.vlanId || ''),d.name,d.identity?.model,liveSearchText(sw.ip,id)].join(' ');
                 const matched=(switchMatch || searchMatches(text,term)) && filterPort(d,filter);
                 button.classList.toggle('is-dimmed',!matched);
                 button.classList.toggle('highlight',Boolean(term && matched));
@@ -225,6 +227,7 @@ function startApp() {
         const stats=summarize(appData,inventory);
         document.getElementById('network-summary').innerHTML = [['Switches',stats.switches],['Portas',stats.ports],['Cadastradas',stats.registered],['Sem cadastro',stats.unknown],['A conferir',stats.warnings]].map(([label,value])=>'<div class="summary-item"><strong>'+value+'</strong><span>'+label+'</span></div>').join('');
         renderInventoryState();
+        paintLiveMap();
         applyFilters();
     }
 

@@ -1,6 +1,15 @@
-# Arquivos de configuração do Visual Studio Code
+# Configuração do editor e arquivos de sistema
 .vscode/
-
-# Arquivos de sistema (macOS, Windows)
 .DS_Store
 Thumbs.db
+
+# Dependências, artefatos locais e dados privados do coletor
+node_modules/
+outputs/
+data/
+config.json
+identities.json
+*.dpapi
+*.pem
+latest.json
+latest.tmp

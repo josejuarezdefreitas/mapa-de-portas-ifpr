@@ -1,0 +1,1 @@
+{"name":"mapa-de-portas-ifpr","private":true,"type":"module","scripts":{"test":"node --test live-model.test.mjs","check":"node --check main.js && node --check live-client.js && node --check live-model.js && node --check port-map.js"}}
